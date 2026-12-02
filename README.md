@@ -2,94 +2,117 @@
 
 A robust and efficient Flutter package for managing real-time, lifecycle-aware timers and countdowns using GetX. This package ensures accurate time updates, minimal UI re-rendering, and proper handling of app background/foreground transitions.
 
+See [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 ---
 
-## Getting Started
+## Installation
 
-Add this to your `pubspec.yaml` file:
+The package is hosted on the private registry `https://registry.wveventures.com/pub`.
+
+### 1. Authenticate (once per machine)
+
+```bash
+dart pub token add https://registry.wveventures.com/pub
+```
+
+Paste the registry token when prompted.
+
+### 2. Add the dependency
 
 ```yaml
 dependencies:
   flutter:
     sdk: flutter
-  get: ^4.6.5 # Replace with the latest version
+  get: ^4.7.2
   timer_service_flutter:
-    git:
-      url: https://github.com/wvellc/WL_TimerService_Flutter.git
-      ref: <latest-version>
+    hosted: https://registry.wveventures.com/pub
+    version: ^1.1.9
 ```
 
-Then, run:
+Then run:
 
 ```bash
 flutter pub get
 ```
-Import it:
+
+### 3. Import it
 
 ```dart
-import 'package:timer_service_flutter/timer_service_flutter.dart';
+import 'package:timer_service_flutter/timer_service.dart';
 ```
+
+This single import exposes `TimerService`, `TimerPrecision`, `TimerServiceController`
+and the `Duration` extensions.
+
 ---
 
-### 1. Initialize `TimerService`
+## 1. Initialize `TimerService`
 
-The `TimerService` must be initialized once at app startup in `main.dart`.  
-You can optionally specify the update precision (default is `second`).
+Initialize the service once at app startup. You can optionally set the update
+precision (default is `TimerPrecision.second`).
 
 ```dart
 // main.dart
 import 'package:flutter/material.dart';
-import 'package:get/get.dart';
-import 'package:timer_service_flutter/timer_service_flutter.dart';
+import 'package:timer_service_flutter/timer_service.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // Initialize the service with optional precision
-  TimerService.init(precision: TimerPrecision.millisecond); 
+  TimerService.init(precision: TimerPrecision.second);
+  runApp(const MyApp());
 }
-
 ```
-### Available TimerPrecision Values
 
-The `TimerPrecision` enum defines the level of granularity for timer updates in `TimerService`:
+If you skip this step, `TimerServiceController.init()` initializes the service for you.
 
-| Enum Value                  | Description                                      |
-|------------------------------|--------------------------------------------------|
-| `TimerPrecision.millisecond` | Updates every millisecond (high precision)      |
-| `TimerPrecision.second`      | Updates every second (default, lower CPU usage)|
-| `TimerPrecision.minute`      | Updates every minute                             |
-| `TimerPrecision.hour`        | Updates every hour    
+### `TimerPrecision` values
+
+| Value                        | Updates `currentTime` when…                   |
+|------------------------------|-----------------------------------------------|
+| `TimerPrecision.millisecond` | the millisecond changes (highest CPU usage)   |
+| `TimerPrecision.second`      | the second changes (default)                  |
+| `TimerPrecision.minute`      | the minute changes                            |
+| `TimerPrecision.hour`        | the hour changes                              |
+
+Change it at runtime with `TimerService.setPrecision(TimerPrecision.minute)`.
+
+### How it works
+
+- Time comes from a Flutter `Ticker`, not `Timer.periodic()`.
+- `currentTime` is a reactive UTC `DateTime` (`Rx<DateTime>`).
+- If the device clock moves backwards, the service re-syncs immediately.
+- When the app returns to the foreground, the time is synced right away.
 
 ---
 
-### 2. Countdown to a Future Date/Time
+## 2. Countdown to a future date/time
 
-Observe `TimerService.currentTime` to calculate and display remaining time to any future `DateTime`.
+Observe `TimerService.currentTime` to show the time left until any `DateTime`.
 
 ```dart
-// service_example.dart
-import 'package:timer_service_flutter/timer_service_flutter.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:timer_service_flutter/timer_service.dart';
 
 class FutureCountdownWidget extends StatelessWidget {
-  final DateTime targetDateTime;
-  FutureCountdownWidget({required this.targetDateTime});
-  // Timer service
+  FutureCountdownWidget({super.key, required this.targetDateTime});
+
+  final DateTime targetDateTime; // compare in UTC
   final TimerService timerService = Get.find<TimerService>();
 
   @override
   Widget build(BuildContext context) {
     return Obx(() {
-      // Calculate remaining duration using currentTime from timer service
-      final Duration remaining = targetDateTime.difference(timerService.currentTime.value);
-      if (remaining.isNegative) return Text("Event Passed!");
+      final remaining = targetDateTime.toUtc().difference(timerService.currentTime.value);
+      if (remaining.isNegative) return const Text('Event passed!');
 
-      // Extracting individual time units from the Duration
-      final int days = remaining.inDaysOnly;
-      final int hours = remaining.inHoursRemainder;
-      final int minutes = remaining.inMinutesRemainder;
-      final int seconds = remaining.inSecondsRemainder;
-
-      return Text('$days D, $hours H, $minutes M, $seconds S');
+      return Text(
+        '${remaining.remainingDays}D '
+        '${remaining.remainingHours}H '
+        '${remaining.remainingMinutes}M '
+        '${remaining.remainingSeconds}S',
+      );
     });
   }
 }
@@ -97,53 +120,115 @@ class FutureCountdownWidget extends StatelessWidget {
 
 ---
 
-### 3. Fixed Duration Countdown (e.g., OTP Resend Timer)
+## 3. Fixed-duration countdown (e.g. OTP resend)
 
-Create an instance of `FixedTimerController` for each fixed timer. Use `startTimer()` and `resetTimer()` to control it.
+Create a `TimerServiceController` with `TimerServiceController.init()`. Each call
+registers a new controller with its own unique GetX tag, so several timers can run
+at once. No `Get.put()` is needed.
 
 ```dart
-// fixed_timer_example.dart
-import 'package:timer_service_flutter/timer_service_flutter.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:timer_service_flutter/timer_service.dart';
 
-class FixedTimerController extends GetxController {
-    // Fixed time controller
-   final timer = TimerServiceController.init(
-      duration: Duration(seconds: 30),
-    );
+class OtpController extends GetxController {
+  final timer = TimerServiceController.init(duration: const Duration(seconds: 30));
 
   @override
   void onInit() {
-    timer.start(
-      onTick: (d) => update(), // trigger UI update
-      onCompleted: (_) => print("Completed"),
-    );
-
     super.onInit();
+    timer.start(
+      onTick: (elapsed) => update(),
+      onCompleted: (elapsed) => update(),
+    );
+  }
+
+  void resend() {
+    // Restart from the configured duration, keeping the same controller.
+    timer.reset(onCompleted: (_) => update());
+  }
+
+  @override
+  void onClose() {
+    // Stop and remove the timer controller when this screen goes away.
+    timer.stop(stopWithCompletion: false);
+    super.onClose();
   }
 }
 
-class FixedTimerWidget extends GetView<FixedTimerController> {
+class OtpResendWidget extends GetView<OtpController> {
+  const OtpResendWidget({super.key});
+
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Obx(() {
-          // Get remaining duration from controller
-          final Duration remaining = controller.timer.remainingDuration;
-          if (controller.isFinished) return Text("OTP Ready!");
-
-          return Text('Resend in ${remaining.inMinutesRemainder}:${remaining.inSecondsRemainder}');
-        }),
-        /// Disable button click while timer is running & restart using `resetTimer()`
-        Obx(() {
-            return ElevatedButton(
-                onPressed: controller.isFinished ? controller.resetTimer : null,
-                child: Text('Resend OTP'),
-            );
-        }),
-      ],
+    return GetBuilder<OtpController>(
+      builder: (c) {
+        final remaining = c.timer.remainingDuration;
+        return Column(
+          children: [
+            Text(c.timer.isFinished
+                ? 'You can resend the OTP now'
+                : 'Resend in ${remaining.remainingMinutes}:'
+                    '${remaining.remainingSeconds.toString().padLeft(2, '0')}'),
+            ElevatedButton(
+              onPressed: c.timer.isFinished ? c.resend : null,
+              child: const Text('Resend OTP'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
-
 ```
+
+### `TimerServiceController` API
+
+| Member | Description |
+|--------|-------------|
+| `TimerServiceController.init({required Duration duration, Duration stopAt = 1s, TimerPrecision precision = second})` | Creates and registers a controller. The countdown ends when the remaining time reaches `stopAt`. |
+| `start({onTick, onCompleted})` | Starts from the configured duration. Any earlier `extendDuration()` is discarded. `onTick` receives the elapsed time in whole seconds. |
+| `pause()` | Stops ticking and freezes `remainingDuration`. |
+| `resume()` | Continues from the frozen remaining time. |
+| `extendDuration(Duration extra)` | Adds time to the current run only. Kept by `resume()`, discarded by `start()`. |
+| `reset({onCompleted, Duration? newDuration})` | Restarts the timer and keeps the controller. `newDuration` becomes the new configured duration. |
+| `stop({bool stopWithCompletion = true, bool deleteAfterStop = true})` | Stops and freezes the remaining time. With `deleteAfterStop: true` (default) the controller is deleted from GetX and `onCompleted` is **not** called. Pass `deleteAfterStop: false` to keep the controller and fire `onCompleted`. |
+| `remainingDuration` | Time left (`Duration.zero` once finished). |
+| `isRunning` | `true` while counting down. |
+| `isFinished` | `true` when the remaining time is zero. |
+
+> **Note:** A manual `stop()` deletes the controller by default (since 1.1.7). Don't
+> call `start()` on a controller after deleting it; create a new one with
+> `TimerServiceController.init()`, or use `stop(deleteAfterStop: false)`.
+
+When the countdown finishes on its own, the controller is **not** deleted, so you
+can call `reset()` or `start()` on it again.
+
+---
+
+## `Duration` extensions
+
+| Getter             | Returns                                  |
+|--------------------|------------------------------------------|
+| `remainingDays`    | full days (`inDays`)                     |
+| `remainingHours`   | hours left after full days (0–23)        |
+| `remainingMinutes` | minutes left after full hours (0–59)     |
+| `remainingSeconds` | seconds left after full minutes (0–59)   |
+
+---
+
+## Publishing a new version (maintainers)
+
+1. Bump `version` in `pubspec.yaml`.
+2. Add an entry at the top of `CHANGELOG.md`.
+3. Check the package:
+
+   ```bash
+   flutter pub publish --dry-run
+   ```
+
+4. Publish (`publish_to` in `pubspec.yaml` already points to the private registry):
+
+   ```bash
+   flutter pub publish
+   ```
